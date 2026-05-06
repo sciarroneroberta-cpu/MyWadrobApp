@@ -7,6 +7,8 @@ from supabase import create_client
 from dotenv import load_dotenv
 from pydantic import BaseModel
 from typing import Optional
+import httpx
+import json as _json
 
 load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
 app = FastAPI(title="Wadrob App")
@@ -560,7 +562,7 @@ def dashboard(access_token: Optional[str] = Cookie(default=None)):
     total_value = sum(item.get("prezzo", 0) or 0 for item in items)
     total_formatted = f"{total_value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " €"
     total_items = len(items)
-    # Capo usato più spesso (max volte_indossato)
+    # Capo usato più spesso
     ultimo_capo = max(items, key=lambda x: x.get("volte_indossato", 0) or 0) if items else None
     user_email = user.email or ""
 
@@ -601,7 +603,7 @@ def dashboard(access_token: Optional[str] = Cookie(default=None)):
                         </div>
                         <div>
                             <p class="mb-0" style="font-family: 'Montserrat', sans-serif; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 1.5px; color: #A0A0A0; font-weight: 600;">Volte Indossato</p>
-                            <p class="fw-bold mb-0" style="font-size: 1.3rem; color: var(--purple); font-family: 'Playfair Display', serif;">{volte} {'volta' if volte == 1 else 'volte'} indossato</p>
+                            <p class="fw-bold mb-0" style="font-size: 1.3rem; color: var(--purple); font-family: 'Playfair Display', serif;">Indossato: {volte} {'volta' if volte == 1 else 'volte'}</p>
                         </div>
                     </div>
 
@@ -971,176 +973,252 @@ def save_user_profile(profile: UserProfile, access_token: Optional[str] = Cookie
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# ─── AI STYLIST ───────────────────────────────────────────────────────────────
+# ─── AI STYLIST CON MISTRAL (GENERATIVO) ─────────────────────────────────────
+
+MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
+MISTRAL_MODEL   = "mistral-small-latest"
+MISTRAL_URL     = "https://api.mistral.ai/v1/chat/completions"
+
+
+def _build_prompt(
+    occasione: str,
+    items: list,
+    profilo: dict,
+    usa_armo: bool,
+    ids_da_escludere: set = None,
+) -> str:
+    ids_da_escludere = ids_da_escludere or set()
+
+    capi_txt = "\n".join(
+        f"  id={i['id']} | {i.get('nome','')} | {i.get('categoria','')} "
+        f"| colore: {i.get('colore','')} | marca: {i.get('marca','')}"
+        for i in items
+    )
+
+    escludi_txt = ""
+    if ids_da_escludere:
+        escludi_txt = (
+            f"\n--- VINCOLO DI VARIETÀ ---\n"
+            f"L'utente ha già rifiutato i capi con ID: {sorted(ids_da_escludere)}. "
+            f"È ASSOLUTAMENTE VIETATO riproporre questi stessi capi in questa risposta. "
+            f"Cerca una combinazione di ID completamente nuova per garantire varietà.\n"
+        )
+
+    if usa_armo and profilo:
+        occhi   = profilo.get("colore_occhi", "non specificato")
+        carnag  = profilo.get("carnagione", "non specificata")
+        capelli = profilo.get("colore_capelli", "non specificato")
+        stile   = profilo.get("stile_preferito", "mix")
+        stile_lbl = (
+            "monocromatico (stessa famiglia cromatica)"
+            if stile == "mono"
+            else "mix coordinato (colori complementari o neutri eleganti)"
+        )
+        armo_txt = f"""
+PROFILO ARMOCROMIA:
+- Occhi: {occhi}
+- Carnagione: {carnag}
+- Capelli: {capelli}
+- Stile preferito: {stile_lbl}
+
+FASE 1 - RAGIONAMENTO CREATIVO LIBERO:
+Prima di guardare il guardaroba, pensa come esperta di armocromia:
+* Quali colori esaltano questa combinazione di occhi/carnagione/capelli?
+* Che palette e silhouette si adattano all'occasione?
+* Immagina l'outfit ideale senza vincoli.
+
+FASE 2 - SELEZIONE DAL GUARDAROBA:
+Ora mappa la tua visione creativa ai capi reali disponibili.
+Scegli quelli che si avvicinano di piu' alla palette ideale.
+
+VINCOLI DI STILE OBBLIGATORI (NON DEROGABILI):
+- ⚠️ DIVIETO ASSOLUTO: Se scegli un "Vestito" (id_top), è STRETTAMENTE PROIBITO usare una "Felpa" come Extra. L'Extra deve essere solo un Blazer, una Giacca elegante o un Cappotto. La felpa è un errore di stile imperdonabile in questo caso.
+- ⚠️ COERENZA FORMALE: In occasioni "Formale" o "Lavoro", le scarpe sportive sono vietate (a meno di Business Casual).
+- ⚠️ STRATIFICAZIONE: La felpa va solo sopra T-shirt/Camicie. Mai sopra Blazer o Vestiti.
+- ⚠️ PROPORZIONI: Bottom largo -> Top aderente; Bottom stretto -> Top over/morbido.
+
+Il messaggio deve spiegare come hai evitato abbinamenti errati (tipo vestito+felpa) e come hai valorizzato l'utente.
+"""
+    else:
+        armo_txt = """
+FASE 1 - RAGIONAMENTO CREATIVO LIBERO:
+Pensa come stylist creativa: qual e' il look piu' interessante
+e originale per questa occasione? Considera palette, contrasti, stile.
+
+FASE 2 - SELEZIONE DAL GUARDAROBA:
+Mappa la tua visione creativa ai capi disponibili.
+
+VINCOLI DI STILE OBBLIGATORI (NON DEROGABILI):
+- ⚠️ DIVIETO ASSOLUTO: Se scegli un "Vestito" (id_top), è STRETTAMENTE PROIBITO usare una "Felpa" come Extra. L'Extra deve essere solo un Blazer, una Giacca elegante o un Cappotto.
+- ⚠️ COERENZA FORMALE: In occasioni "Formale" o "Lavoro", le scarpe sportive sono vietate.
+- ⚠️ STRATIFICAZIONE: La felpa va solo sopra T-shirt/Camicie. Mai sopra Blazer o Vestiti.
+- ⚠️ PROPORZIONI: Bilancia i volumi (es. pantalone largo con top stretto).
+
+Il messaggio deve essere ispirazionale e deve spiegare come hai rispettato i vincoli di stile.
+"""
+
+    prompt = f"""Sei un'Esperta Senior di Armocromia e Fashion Stylist con 20 anni di esperienza.
+Il tuo approccio e' creativo, generativo e mai banale. Ogni outfit e' unico.
+
+OCCASIONE: "{occasione}"
+{escludi_txt}{armo_txt}
+GUARDAROBA DISPONIBILE:
+{capi_txt}
+
+REGOLE DI SELEZIONE:
+1. Se c'e' un Vestito usalo come pezzo principale (id_top), metti id_bottom a null e non abbinarci mai e poi mai una felpa come extra
+2. Occasioni eleganti/romantiche/cerimonie -> preferisci Vestito o look ricercato
+3. Occasioni casual/sport -> Maglia + Pantaloni
+4. id_extra = Giacca o Accessorio che completa il look (null se non aggiunge valore)
+5. Ogni risposta deve essere DIVERSA rispetto alle precedenti e non solo per le scare ma per tutti i capi
+
+Rispondi ESCLUSIVAMENTE con JSON valido (nessun testo prima o dopo, nessun markdown):
+{{
+  "ragionamento": "<2-3 frasi sul tuo processo creativo e la palette scelta>",
+  "id_top": <intero o null>,
+  "id_bottom": <intero o null>,
+  "id_shoes": <intero o null>,
+  "id_extra": <intero o null>,
+  "messaggio": "<spiegazione elegante e persuasiva in italiano, max 3 frasi, cita colori specifici>"
+}}"""
+    return prompt
+
 
 @app.get("/api/stylist/suggest")
-def stylist_suggest(occasione: Optional[str] = None, access_token: Optional[str] = Cookie(default=None)):
-    """
-    Algoritmo AI Stylist:
-    1. Legge profilo utente (occhi, carnagione, capelli)
-    2. Sceglie il Top basandosi sull'armocromia
-    3. Abbina Bottom, Shoes, Extra in base allo stile (monocromatico o mix)
-    4. Restituisce l'outfit suggerito + messaggio personalizzato
-    """
+async def stylist_suggest(
+    occasione: Optional[str] = None,
+    use_armocromia: str = "1",
+    exclude_ids: Optional[str] = None,
+    access_token: Optional[str] = Cookie(default=None),
+):
     user = get_current_user(access_token)
     if not user:
         raise HTTPException(status_code=401, detail="Non autenticato.")
+
+    if not MISTRAL_API_KEY:
+        raise HTTPException(status_code=503, detail="MISTRAL_API_KEY non configurata nel .env")
+
     db = get_supabase()
-
-    # ── Tabella armocromia: occhi → colori consigliati per il top ──
-    ARMO_OCCHI = {
-        "azzurri":   ["azzurro", "celeste", "blu", "grigio", "lavanda", "bianco", "panna"],
-        "blu":       ["blu", "navy", "azzurro", "bianco", "grigio", "argento"],
-        "verdi":     ["verde", "oliva", "terracotta", "beige", "ruggine", "bianco"],
-        "nocciola":  ["camel", "beige", "terracotta", "rosa", "bianco", "panna", "miele"],
-        "marroni":   ["beige", "camel", "arancione", "ruggine", "bianco", "panna", "oliva"],
-        "neri":      ["rosso", "bianco", "nero", "fucsia", "viola", "arancione"],
-        "grigi":     ["grigio", "blu", "lavanda", "bianco", "argento"],
-    }
-
-    # ── Tabella abbinamenti armonici per colore top ──
-    MONO = {   # stesso gruppo cromatico / analoghi
-        "nero":      ["nero", "grigio", "antracite", "bianco"],
-        "bianco":    ["bianco", "panna", "grigio chiaro", "beige"],
-        "grigio":    ["grigio", "antracite", "nero", "bianco", "perla"],
-        "beige":     ["beige", "panna", "camel", "sabbia", "bianco"],
-        "rosa":      ["rosa", "cipria", "salmone", "lilla", "fucsia chiaro"],
-        "rosso":     ["rosso", "borgogna", "vinaccia", "rosa scuro"],
-        "blu":       ["blu", "navy", "celeste", "azzurro", "indigo"],
-        "celeste":   ["celeste", "azzurro", "blu", "bianco"],
-        "azzurro":   ["azzurro", "celeste", "blu", "bianco"],
-        "verde":     ["verde", "oliva", "salvia", "menta", "kaki"],
-        "viola":     ["viola", "lavanda", "lilla", "prugna"],
-        "arancione": ["arancione", "terracotta", "ruggine", "corallo"],
-        "giallo":    ["giallo", "oro", "senape", "limone"],
-        "lavanda":   ["lavanda", "viola", "lilla", "grigio"],
-        "camel":     ["camel", "beige", "sabbia", "miele", "panna"],
-    }
-
-    MIX = {    # complementari / neutri eleganti
-        "nero":      ["bianco", "beige", "grigio", "rosso", "giallo", "denim"],
-        "bianco":    ["nero", "blu", "rosso", "verde", "rosa", "jeans", "denim"],
-        "grigio":    ["rosa", "bianco", "nero", "blu", "lavanda", "denim"],
-        "beige":     ["bianco", "nero", "verde", "ruggine", "terracotta", "denim"],
-        "rosa":      ["bianco", "grigio", "jeans", "denim", "nero", "beige"],
-        "rosso":     ["nero", "bianco", "jeans", "denim", "beige"],
-        "blu":       ["bianco", "beige", "camel", "grigio", "arancione"],
-        "celeste":   ["bianco", "beige", "grigio", "jeans", "arancione"],
-        "azzurro":   ["bianco", "beige", "grigio", "arancione", "denim"],
-        "verde":     ["beige", "nero", "bianco", "camel", "denim"],
-        "viola":     ["bianco", "grigio", "nero", "beige"],
-        "arancione": ["blu", "navy", "nero", "bianco", "jeans"],
-        "giallo":    ["blu", "navy", "bianco", "grigio", "nero"],
-        "lavanda":   ["bianco", "grigio", "beige", "nero"],
-        "camel":     ["bianco", "nero", "blu", "verde", "denim"],
-    }
-
-    # Fallback colori neutri
-    NEUTRI = ["bianco", "nero", "grigio", "beige", "jeans", "denim"]
-
-    def normalizza(colore: str) -> str:
-        return colore.lower().strip() if colore else ""
-
-    def trova_abbinamenti(colore_top: str, stile: str) -> list:
-        col = normalizza(colore_top)
-        tabella = MONO if stile == "mono" else MIX
-        for chiave, valori in tabella.items():
-            if chiave in col or col in chiave:
-                return valori
-        return NEUTRI
-
-    def punteggio_capo(capo: dict, colori_ok: list) -> int:
-        col = normalizza(capo.get("colore", ""))
-        for c in colori_ok:
-            if c in col or col in c:
-                return 2
-        for neutro in NEUTRI:
-            if neutro in col or col in neutro:
-                return 1
-        return 0
+    usa_armo = (use_armocromia == "1")
 
     try:
-        # Carica profilo utente
+        # 1. Profilo utente
         prof_res = db.table("profiles").select("*").eq("id", str(user.id)).execute()
-        profilo = prof_res.data[0] if prof_res.data else {}
+        profilo  = prof_res.data[0] if prof_res.data else {}
+        if usa_armo and not profilo.get("colore_occhi"):
+            usa_armo = False
 
-        colore_occhi   = normalizza(profilo.get("colore_occhi", "marroni"))
-        carnagione     = normalizza(profilo.get("carnagione", ""))
-        stile          = profilo.get("stile_preferito", "mix")  # "mono" o "mix"
+        # 2. Capi disponibili
+        items = db.table("items").select("*").execute().data or []
+        if not items:
+            raise HTTPException(status_code=404, detail="Nessun capo nel guardaroba.")
+        items_by_id = {i["id"]: i for i in items}
 
-        # Carica tutti gli items
-        items_res = db.table("items").select("*").execute()
-        items = items_res.data or []
+        # 3. ID da escludere (per rigenerazione)
+        ids_da_escludere = set()
+        if exclude_ids:
+            try:
+                ids_da_escludere = {int(x) for x in exclude_ids.split(",") if x.strip()}
+            except ValueError:
+                pass
 
-        tops     = [i for i in items if i.get("categoria") in ("Maglia", "Vestito")]
-        bottoms  = [i for i in items if i.get("categoria") == "Pantaloni"]
-        shoes    = [i for i in items if i.get("categoria") == "Scarpe"]
-        known_cats = {"Maglia", "Vestito", "Pantaloni", "Scarpe"}
-        extras   = [i for i in items if i.get("categoria") not in known_cats]
-
-        if not tops:
-            raise HTTPException(status_code=404, detail="Nessun top nel guardaroba.")
-
-        # ── Fase A: scegli il Top basandosi sull'armocromia degli occhi ──
-        colori_top_ok = ARMO_OCCHI.get(colore_occhi, NEUTRI)
-
-        def score_top(t):
-            col = normalizza(t.get("colore", ""))
-            for c in colori_top_ok:
-                if c in col or col in c:
-                    return 2
-            return 0
-
-        tops_scored = sorted(tops, key=score_top, reverse=True)
-        top_scelto = tops_scored[0]
-        colore_top = normalizza(top_scelto.get("colore", ""))
-
-        # ── Fase B: abbina Bottom, Shoes, Extra ──
-        colori_abbinamento = trova_abbinamenti(colore_top, stile)
-
-        def best(lista):
-            if not lista:
-                return None
-            scored = sorted(lista, key=lambda c: punteggio_capo(c, colori_abbinamento), reverse=True)
-            return scored[0]
-
-        # Se il top è un vestito, non abbinare un bottom
-        # La logica del vestito e calzamaglie in AI Stylist sarà gestita in seguito, ora restituiamo best(bottoms) che potrebbe abbinare qualcosa, 
-        # o commentiamolo per non obbligare l'AI se non necessario. In realtà, teniamo la logica base o l'utente può scegliere lui a mano.
-        if top_scelto.get("categoria") == "Vestito":
-            # Cerca calzamaglie se presenti nei bottom
-            calze = [b for b in bottoms if "calz" in b.get("nome", "").lower() or "collant" in b.get("nome", "").lower()]
-            bottom_scelto = best(calze) if calze else None
-        else:
-            bottom_scelto = best(bottoms)
-            
-        shoes_scelto  = best(shoes)
-        extra_scelto  = best(extras)
-
-        # ── Messaggio personalizzato ──
-        stile_label = "Monocromatico ☁️" if stile == "mono" else "Mix Coordinato 🎨"
-        occasione_str = f" per {occasione}" if occasione else ""
-        tipo_capo = "Vestito" if top_scelto.get("categoria") == "Vestito" else "Top"
-        msg = (
-            f"Ho scelto questo {colore_top.capitalize()} per il {tipo_capo} "
-            f"perché esalta i tuoi occhi {colore_occhi}! "
-            f"Il look{occasione_str} è coordinato in stile {stile_label} "
-            f"per un effetto perfetto. ✨"
+        # 4. Prompt e chiamata Mistral
+        prompt = _build_prompt(
+            occasione=occasione or "uso quotidiano",
+            items=items,
+            profilo=profilo,
+            usa_armo=usa_armo,
+            ids_da_escludere=ids_da_escludere,
         )
 
+        # Temperature alta per creatività, ancora più alta per rigenerazione
+        temperature = 0.85 if ids_da_escludere else 0.65
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                MISTRAL_URL,
+                headers={
+                    "Authorization": f"Bearer {MISTRAL_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": MISTRAL_MODEL,
+                    "temperature": temperature,
+                    "top_p": 0.95,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "Sei una stylist creativa ed esperta. "
+                                "Rispondi SEMPRE e SOLO con JSON valido, "
+                                "senza markdown, senza testo extra."
+                            ),
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+            )
+
+        if resp.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Errore Mistral: {resp.status_code} - {resp.text[:200]}",
+            )
+
+        raw = resp.json()["choices"][0]["message"]["content"].strip()
+
+        # Rimuovi eventuali blocchi markdown
+        if raw.startswith("```"):
+            lines = raw.split("\n")
+            raw = "\n".join(lines[1:-1] if lines[-1] == "```" else lines[1:])
+        raw = raw.strip()
+
+        try:
+            ai_out = _json.loads(raw)
+        except _json.JSONDecodeError:
+            raise HTTPException(
+                status_code=502,
+                detail=f"JSON non valido da Mistral: {raw[:300]}"
+            )
+
+        # Log ragionamento (debug)
+        print(f"[Mistral] Ragionamento: {ai_out.get('ragionamento', '')}")
+
+        # 5. Risolvi ID → oggetti capo
+        def resolve(val):
+            if val is None:
+                return None
+            try:
+                return items_by_id.get(int(val))
+            except (TypeError, ValueError):
+                return None
+
+        top    = resolve(ai_out.get("id_top"))
+        bottom = resolve(ai_out.get("id_bottom"))
+        shoes  = resolve(ai_out.get("id_shoes"))
+        extra  = resolve(ai_out.get("id_extra"))
+
+        # Fallback scarpe
+        if not shoes:
+            scarpe = [i for i in items if i.get("categoria") == "Scarpe"]
+            if scarpe:
+                shoes = scarpe[0]
+
         return {
-            "top": top_scelto,
-            "bottom": bottom_scelto,
-            "shoes": shoes_scelto,
-            "extra": extra_scelto,
-            "messaggio": msg,
-            "stile": stile,
+            "top":               top,
+            "bottom":            bottom,
+            "shoes":             shoes,
+            "extra":             extra,
+            "messaggio":         ai_out.get("messaggio", "Ecco il tuo look! ✨"),
+            "stile":             profilo.get("stile_preferito", "mix"),
+            "occasione_rilevata": occasione or "generale",
         }
 
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
 
 
 if __name__ == "__main__":

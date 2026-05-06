@@ -52,6 +52,9 @@ Avvia il server tramite il comando:
 python main.py
 ```
 
+
+
+
 ### 5. Esecuzione:
    
 Una volta avviato il backend con successo (FastAPI servirà automaticamente anche i file frontend), apri il browser e digita l'indirizzo:

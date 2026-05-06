@@ -79,12 +79,14 @@ function renderUltimoCapo(items) {
     const nome = ultimoCapo.nome || '';
     const categoria = ultimoCapo.categoria || '';
 
+    const volte = ultimoCapo.volte_indossato || 0;
     container.innerHTML = `
         <div class="card custom-card bg-soft-pink mb-4">
-            <img src="${imgUrl}" class="card-img-top card-img-custom" alt="Ultimo Capo">
+            <img src="${imgUrl}" class="card-img-top card-img-custom" alt="Capo del Momento">
             <div class="card-body">
                 <h5 class="card-title fw-bold">${nome}</h5>
                 <p class="card-text text-dark">${marca} &mdash; ${categoria}</p>
+                <p class="card-text small text-muted mt-1">Indossato ${volte} ${volte === 1 ? 'volta' : 'volte'} 👑</p>
             </div>
         </div>
     `;

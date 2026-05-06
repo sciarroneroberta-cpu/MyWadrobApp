@@ -715,12 +715,24 @@ async function acceptAiOutfit() {
 async function regenAiOutfit() {
     if (!lastOccasione) return;
 
+    // Raccogli gli ID dell'ultimo suggerimento per chiederne di diversi
+    let excludeParam = "";
+    if (aiSuggestion) {
+        const ids = [
+            aiSuggestion.top?.id,
+            aiSuggestion.bottom?.id,
+            aiSuggestion.shoes?.id,
+            aiSuggestion.extra?.id
+        ].filter(Boolean);
+        if (ids.length > 0) excludeParam = `&exclude_ids=${ids.join(',')}`;
+    }
+
     // Reset azioni, mostra typing
     document.getElementById('ai-actions').style.display = 'none';
     const typingId = addTyping();
 
     try {
-        const res = await fetch(`${API_BASE}/api/stylist/suggest?occasione=${encodeURIComponent(lastOccasione)}`);
+        const res = await fetch(`${API_BASE}/api/stylist/suggest?occasione=${encodeURIComponent(lastOccasione)}${excludeParam}`);
         if (!res.ok) throw new Error();
         const suggestion = await res.json();
         aiSuggestion = suggestion;
