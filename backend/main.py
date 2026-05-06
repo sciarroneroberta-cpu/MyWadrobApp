@@ -63,10 +63,6 @@ class OutfitSave(BaseModel):
     id_bottom: Optional[int] = None
     id_shoes: Optional[int] = None
     id_extra: Optional[int] = None
-    nome: Optional[str] = None
-
-class OutfitRename(BaseModel):
-    nome: str
 
 class IncrementUsagePayload(BaseModel):
     item_ids: list[int]
@@ -564,7 +560,8 @@ def dashboard(access_token: Optional[str] = Cookie(default=None)):
     total_value = sum(item.get("prezzo", 0) or 0 for item in items)
     total_formatted = f"{total_value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " €"
     total_items = len(items)
-    ultimo_capo = items[0] if items else None
+    # Capo usato più spesso (max volte_indossato)
+    ultimo_capo = max(items, key=lambda x: x.get("volte_indossato", 0) or 0) if items else None
     user_email = user.email or ""
 
     if ultimo_capo:
@@ -603,8 +600,8 @@ def dashboard(access_token: Optional[str] = Cookie(default=None)):
                             ✨
                         </div>
                         <div>
-                            <p class="mb-0" style="font-family: 'Montserrat', sans-serif; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 1.5px; color: #A0A0A0; font-weight: 600;">Frequenza</p>
-                            <p class="fw-bold mb-0" style="font-size: 1.3rem; color: var(--purple); font-family: 'Playfair Display', serif;">Indossato: {volte} {'volta' if volte == 1 else 'volte'}</p>
+                            <p class="mb-0" style="font-family: 'Montserrat', sans-serif; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 1.5px; color: #A0A0A0; font-weight: 600;">Volte Indossato</p>
+                            <p class="fw-bold mb-0" style="font-size: 1.3rem; color: var(--purple); font-family: 'Playfair Display', serif;">{volte} {'volta' if volte == 1 else 'volte'} indossato</p>
                         </div>
                     </div>
 
@@ -743,7 +740,7 @@ def dashboard(access_token: Optional[str] = Cookie(default=None)):
             <p class="valore-sub">{total_items} cap{'o' if total_items == 1 else 'i'} nel tuo guardaroba</p>
         </div>
 
-        <h2 class="section-title">Il tuo Ultimo Capo 👗</h2>
+        <h2 class="section-title">Il tuo Capo del Momento 👑</h2>
         {ultimo_capo_html}
 
         <h2 class="section-title mt-2">La tua Vetrina Aesthetic 🛍️</h2>
@@ -874,19 +871,14 @@ def save_outfit(outfit: OutfitSave, access_token: Optional[str] = Cookie(default
         raise HTTPException(status_code=401, detail="Non autenticato.")
     db = get_supabase()
     try:
-        # Conta quanti outfit ha già l'utente per il nome di default
-        count_res = db.table("outfits").select("id", count="exact").eq("user_id", str(user.id)).execute()
-        outfit_count = (count_res.count or 0) + 1
-        nome = outfit.nome if outfit.nome else f"Outfit {outfit_count}"
-
         data = {
             "user_id": str(user.id),
             "id_top": outfit.id_top,
             "id_bottom": outfit.id_bottom,
             "id_shoes": outfit.id_shoes,
             "id_extra": outfit.id_extra,
-            "nome": nome,
         }
+        # Rimuove i None per non sovrascrivere valori opzionali
         data = {k: v for k, v in data.items() if v is not None}
         response = db.table("outfits").insert(data).execute()
         return response.data[0] if response.data else {}
@@ -912,23 +904,6 @@ def get_all_outfits(access_token: Optional[str] = Cookie(default=None)):
             return res.data
         except:
             raise HTTPException(status_code=400, detail=str(e))
-
-@app.patch("/api/outfits/{outfit_id}/nome")
-def rename_outfit(outfit_id: int, payload: OutfitRename, access_token: Optional[str] = Cookie(default=None)):
-    if not get_current_user(access_token):
-        raise HTTPException(status_code=401, detail="Non autenticato.")
-    db = get_supabase()
-    try:
-        nome = payload.nome.strip()
-        if not nome:
-            raise HTTPException(status_code=400, detail="Il nome non può essere vuoto.")
-        res = db.table("outfits").update({"nome": nome}).eq("id", outfit_id).execute()
-        return res.data[0] if res.data else {}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
 
 @app.delete("/api/outfits/{outfit_id}")
 def delete_outfit(outfit_id: int, access_token: Optional[str] = Cookie(default=None)):

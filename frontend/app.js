@@ -70,7 +70,10 @@ function renderUltimoCapo(items) {
         return;
     }
 
-    const ultimoCapo = items[0];
+    // Capo usato più spesso
+    const ultimoCapo = items.reduce((best, item) =>
+        (item.volte_indossato || 0) > (best.volte_indossato || 0) ? item : best
+        , items[0]);
     const imgUrl = ultimoCapo.foto_url || 'https://via.placeholder.com/300x300.png?text=No+Image';
     const marca = ultimoCapo.marca || 'Senza marca';
     const nome = ultimoCapo.nome || '';

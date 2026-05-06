@@ -397,7 +397,6 @@ async function openGallery() {
             }).join('');
             const names = items.map(it => it.nome).join(' + ') || 'Outfit';
 
-            const nomeOutfit = o.nome || `Outfit ${o.id}`;
             return `
                 <div class="outfit-item-card" id="outfit-card-${o.id}">
                     <button class="btn-delete-outfit" onclick="deleteOutfit(${o.id})" title="Elimina">
@@ -405,11 +404,7 @@ async function openGallery() {
                     </button>
                     <div class="outfit-date">${date}</div>
                     <div class="outfit-mini-collage">${collageHtml}</div>
-                    <div class="outfit-nome" id="outfit-nome-${o.id}">${escHtml(nomeOutfit)}</div>
                     <div class="outfit-names">${escHtml(names)}</div>
-                    <button class="btn-rename-outfit" onclick="openRename(${o.id}, '${escHtml(nomeOutfit).replace(/'/g, "\'")}')">
-                        <i class="bi bi-pencil"></i> Rinomina
-                    </button>
                 </div>`;
         }).join('');
     } catch {
@@ -453,25 +448,180 @@ function escHtml(str) {
 
 
 // ── AI CHAT OUTFIT ────────────────────────────────────────────────────────────
-let aiSuggestion = null;   // outfit suggerito dall'AI, in attesa di accettazione
-let lastOccasione = '';    // ultima occasione digitata (per rigenera)
+let aiSuggestion = null;
+let lastOccasione = '';
+let useArmocromia = false;
+let chatStep = 'armo_question';
+let tempProfile = {};
 
 function openAiChat() {
-    // Reset chat
-    const wrap = document.getElementById('ai-chat-wrap');
-    wrap.innerHTML = `
-        <div class="bubble ai">
-            Ciao! 👋 Sono la tua AI Stylist.<br>
-            Dimmi per quale occasione ti serve l'outfit e creerò un look perfetto per te, tenendo conto dei tuoi colori ✨
-        </div>`;
-    document.getElementById('ai-actions').style.display = 'none';
-    document.getElementById('ai-input-row').style.display = 'flex';
-    document.getElementById('ai-chat-input').value = '';
-    aiSuggestion = null;
+    try {
+        // Reset stato
+        aiSuggestion = null;
+        lastOccasione = '';
+        useArmocromia = false;
+        chatStep = 'armo_question';
+        tempProfile = {};
 
-    const modal = new bootstrap.Modal(document.getElementById('aiChatModal'));
-    modal.show();
-    setTimeout(() => document.getElementById('ai-chat-input').focus(), 400);
+        const wrap = document.getElementById('ai-chat-wrap');
+        if (!wrap) { console.error('ai-chat-wrap non trovato!'); return; }
+        wrap.innerHTML = '';
+
+        const actionsEl = document.getElementById('ai-actions');
+        const inputEl = document.getElementById('ai-input-row');
+        const chatInput = document.getElementById('ai-chat-input');
+        if (!actionsEl || !inputEl || !chatInput) {
+            console.error('Elementi modale mancanti:', { actionsEl, inputEl, chatInput });
+            return;
+        }
+
+        actionsEl.style.display = 'none';
+        inputEl.style.display = 'none';
+        chatInput.value = '';
+
+        // Prima domanda: vuoi armocromia?
+        addBubble('Ciao! ✨ Sono la tua AI Stylist.<br>Vuoi che tenga conto della tua <strong>armocromia</strong> per scegliere i colori più adatti a te?', 'ai', true);
+        showChoiceButtons([
+            { label: '✨ Sì, look su misura!', value: 'si' },
+            { label: '👗 No, procedi senza', value: 'no' },
+        ], handleArmoChoice);
+
+        const modalEl = document.getElementById('aiChatModal');
+        if (!modalEl) { console.error('aiChatModal non trovato!'); return; }
+
+        // Distruggi eventuale istanza precedente per evitare conflitti
+        const existing = bootstrap.Modal.getInstance(modalEl);
+        if (existing) existing.dispose();
+
+        const modal = new bootstrap.Modal(modalEl, { backdrop: true, keyboard: true });
+        modal.show();
+    } catch (err) {
+        console.error('Errore openAiChat:', err);
+    }
+}
+
+async function handleArmoChoice(val) {
+    removeChoiceButtons();
+    if (val === 'no') {
+        useArmocromia = false;
+        addBubble('Perfetto! 👗', 'ai');
+        goToOccasione();
+        return;
+    }
+    useArmocromia = true;
+    addBubble('Ottima scelta! ✨', 'ai');
+
+    if (userProfile && userProfile.colore_occhi && userProfile.carnagione) {
+        addBubble(
+            `Ho trovato il tuo profilo: occhi <strong>${userProfile.colore_occhi}</strong>, carnagione <strong>${userProfile.carnagione}</strong>.<br>Vuoi usare questi dati o aggiornarli?`,
+            'ai', true
+        );
+        showChoiceButtons([
+            { label: '✅ Usa questi dati', value: 'usa' },
+            { label: '✏️ Aggiorna', value: 'aggiorna' },
+        ], async (v) => {
+            removeChoiceButtons();
+            if (v === 'usa') goToOccasione();
+            else await startProfileCollection();
+        });
+    } else {
+        addBubble('Prima volta con l\'armocromia! Ti faccio qualche domanda veloce 🌸', 'ai');
+        await startProfileCollection();
+    }
+}
+
+async function startProfileCollection() {
+    tempProfile = {};
+    addBubble('Di che colore sono i tuoi <strong>occhi</strong>? 👁️', 'ai', true);
+    showChoiceButtons([
+        { label: '💙 Azzurri', value: 'azzurri' },
+        { label: '🔵 Blu', value: 'blu' },
+        { label: '💚 Verdi', value: 'verdi' },
+        { label: '🌰 Nocciola', value: 'nocciola' },
+        { label: '☕ Marroni', value: 'marroni' },
+        { label: '⚫ Neri', value: 'neri' },
+        { label: '🩶 Grigi', value: 'grigi' },
+    ], (v) => {
+        removeChoiceButtons();
+        tempProfile.colore_occhi = v;
+        addBubble(v.charAt(0).toUpperCase() + v.slice(1), 'user');
+        askCarnagione();
+    });
+}
+
+function askCarnagione() {
+    addBubble('E la tua <strong>carnagione</strong>? 🌸', 'ai', true);
+    showChoiceButtons([
+        { label: '🤍 Chiarissima', value: 'chiarissima' },
+        { label: '🌸 Chiara', value: 'chiara' },
+        { label: '🫒 Media/Olivastra', value: 'media' },
+        { label: '🌻 Dorata', value: 'dorata' },
+        { label: '🌑 Scura', value: 'scura' },
+    ], (v) => {
+        removeChoiceButtons();
+        tempProfile.carnagione = v;
+        addBubble(v.charAt(0).toUpperCase() + v.slice(1), 'user');
+        askStile();
+    });
+}
+
+function askStile() {
+    addBubble('Preferisci un look <strong>monocromatico</strong> o <strong>mix coordinato</strong>? 🎨', 'ai', true);
+    showChoiceButtons([
+        { label: '☁️ Monocromatico', value: 'mono' },
+        { label: '🎨 Mix Coordinato', value: 'mix' },
+    ], async (v) => {
+        removeChoiceButtons();
+        tempProfile.stile_preferito = v;
+        addBubble(v === 'mono' ? 'Monocromatico ☁️' : 'Mix Coordinato 🎨', 'user');
+        await saveProfileFromChat(tempProfile);
+        goToOccasione();
+    });
+}
+
+async function saveProfileFromChat(data) {
+    try {
+        const res = await fetch(`${API_BASE}/api/user/profile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (res.ok) {
+            userProfile = { ...userProfile, ...data };
+            addBubble('Profilo salvato! 🌸', 'ai');
+        }
+    } catch { }
+}
+
+function goToOccasione() {
+    chatStep = 'occasione';
+    const armoTxt = useArmocromia ? ' tenendo conto della tua armocromia' : '';
+    addBubble(`Per quale occasione ti serve l'outfit${armoTxt}? 👗<br><small style="color:var(--muted);">es. Cena romantica, Ufficio, Weekend casual…</small>`, 'ai', true);
+    document.getElementById('ai-input-row').style.display = 'flex';
+    setTimeout(() => document.getElementById('ai-chat-input').focus(), 100);
+}
+
+function showChoiceButtons(options, callback) {
+    const wrap = document.getElementById('ai-chat-wrap');
+    const div = document.createElement('div');
+    div.id = 'choice-buttons';
+    div.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;padding:4px 0 8px;';
+    options.forEach(opt => {
+        const btn = document.createElement('button');
+        btn.innerHTML = opt.label;
+        btn.style.cssText = 'border:1.5px solid #d0c8f8;border-radius:50px;background:white;padding:8px 14px;font-size:0.82rem;font-weight:600;color:#2d1a5a;cursor:pointer;font-family:inherit;transition:all 0.15s;';
+        btn.onmouseover = () => { btn.style.background = '#d0c8f8'; };
+        btn.onmouseout = () => { btn.style.background = 'white'; };
+        btn.onclick = () => callback(opt.value);
+        div.appendChild(btn);
+    });
+    wrap.appendChild(div);
+    scrollChat();
+}
+
+function removeChoiceButtons() {
+    const el = document.getElementById('choice-buttons');
+    if (el) el.remove();
 }
 
 async function sendAiMessage() {
@@ -615,44 +765,4 @@ function removeTyping(id) {
 function scrollChat() {
     const wrap = document.getElementById('ai-chat-wrap');
     setTimeout(() => { wrap.scrollTop = wrap.scrollHeight; }, 50);
-}
-
-// ── RINOMINA OUTFIT ───────────────────────────────────────────────────────────
-function openRename(id, nomeAttuale) {
-    document.getElementById('rename-outfit-id').value = id;
-    document.getElementById('rename-input').value = nomeAttuale;
-    const modal = new bootstrap.Modal(document.getElementById('renameModal'));
-    modal.show();
-    setTimeout(() => document.getElementById('rename-input').select(), 300);
-}
-
-async function saveRename() {
-    const id = document.getElementById('rename-outfit-id').value;
-    const nome = document.getElementById('rename-input').value.trim();
-    if (!nome) { showToast('Il nome non può essere vuoto', true); return; }
-
-    const btn = document.getElementById('btn-save-rename');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>';
-
-    try {
-        const res = await fetch(`${API_BASE}/api/outfits/${id}/nome`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ nome })
-        });
-        if (!res.ok) throw new Error();
-
-        // Aggiorna il nome nella card senza ricaricare tutto
-        const nomeEl = document.getElementById(`outfit-nome-${id}`);
-        if (nomeEl) nomeEl.textContent = nome;
-
-        bootstrap.Modal.getInstance(document.getElementById('renameModal')).hide();
-        showToast('Nome aggiornato ✨');
-    } catch {
-        showToast('Errore durante il salvataggio', true);
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = 'Salva';
-    }
 }
